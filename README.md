@@ -10,6 +10,9 @@
 <p align="center">
 A two-player IoT game featuring real-time signal processing,
 MQTT communication, and distributed sensor fusion
+<br/>
+     <a href="DOCUMENTATION.md"><strong>Explore the docs »</strong></a>
+ <br/>
 </p>
 </div>
 
