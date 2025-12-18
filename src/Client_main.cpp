@@ -36,8 +36,33 @@ int matchPercent = 0;
 bool isPrecisionMode = false;
 
 // Smooth out TOF data
-int smoothTOF[3] = {0, 0, 0};
-int currentTOFindex = 0;
+struct SimpleKalman {
+    float err_measure;
+    float err_estimate;
+    float q;
+    float current_estimate;
+    float last_estimate;
+    float kalman_gain;
+
+    SimpleKalman(float mea_e, float est_e, float q) {
+        err_measure = mea_e;
+        err_estimate = est_e;
+        this->q = q;
+        current_estimate = 0;
+        last_estimate = 0;
+    }
+
+    float update(float mea) {
+        kalman_gain = err_estimate / (err_estimate + err_measure);
+        current_estimate = last_estimate + kalman_gain * (mea - last_estimate);
+        err_estimate =  (1.0 - kalman_gain) * err_estimate + fabs(last_estimate - current_estimate) * q;
+        last_estimate = current_estimate;
+        return current_estimate;
+    }
+};
+
+// Initialize Kalman: measurement_noise=5.0, estimation_error=5.0, process_noise=0.1
+SimpleKalman kFilter(5.0, 5.0, 0.01);
 
 void drawWaves(float userFreq, float targetFreq) {
     int centerY = 120;
@@ -227,10 +252,8 @@ void loop() {
     lox.rangingTest(&measure, false);
     
     // Smooth TOF
-    int rawDistance = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : smoothTOF[(currentTOFindex + 2) % 3];
-    smoothTOF[currentTOFindex] = rawDistance;
-    currentTOFindex = (currentTOFindex + 1) % 3;
-    int distance = ((smoothTOF[0] + smoothTOF[1] + smoothTOF[2]) / 3);
+    int rawDistance = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : kFilter.last_estimate;
+    int distance = (int)kFilter.update((float)rawDistance);
     
     // Light Sensor
     int lightLevel = analogRead(LIGHT_SENSOR_PIN);
