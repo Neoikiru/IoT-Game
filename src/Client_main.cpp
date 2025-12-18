@@ -15,7 +15,6 @@
 #define LED_PIN 15
 #define LED_COUNT 10
 
-// Objects
 Adafruit_NeoPixel strip(LED_COUNT, LED_PIN, NEO_GRB + NEO_KHZ800);
 Adafruit_VL53L0X lox = Adafruit_VL53L0X();
 WiFiClient espClient;
@@ -26,14 +25,16 @@ String currentLobby = "wave1";
 String topicInput   = "wave1/input";
 String topicStatus  = "wave1/status";
 
-// Game state (local)
 int lastStage = 0;
 int currentStage = 0;
 bool isFlashing = false; 
 unsigned long flashStartTime = 0;
 float targetFreq = 1.0;
 int matchPercent = 0;
+
+// Mode Flags
 bool isPrecisionMode = false;
+bool fallbackMode = false; // Fallback if sensors are missing
 
 // Smooth out TOF data
 struct SimpleKalman {
@@ -71,7 +72,7 @@ void drawWaves(float userFreq, float targetFreq) {
     M5.Lcd.startWrite();
     M5.Lcd.fillRect(0, 50, 320, 140, BLACK);
     
-    for (int x = 0; x < 320; x+=2) {
+    for (int x = 0; x < 320; x+=1) {
         float radT = x * 0.05 * targetFreq;
         M5.Lcd.drawPixel(x, centerY + (sin(radT) * amplitude), RED);
         
@@ -82,14 +83,26 @@ void drawWaves(float userFreq, float targetFreq) {
 }
 
 void drawUI() {
-    M5.Lcd.fillRect(0, 200, 320, 40, BLACK);
-    M5.Lcd.setCursor(10, 210);
+    M5.Lcd.fillRect(0, 180, 320, 40, BLACK);
+    
+    // Draw Mode
+    M5.Lcd.setCursor(10, 190);
     if (isPrecisionMode) {
         M5.Lcd.setTextColor(CYAN, BLACK);
-        M5.Lcd.print("MODE: PRECISION (BRIGHT)");
+        M5.Lcd.print("MODE: PRECISION");
     } else {
         M5.Lcd.setTextColor(ORANGE, BLACK);
-        M5.Lcd.print("MODE: COARSE (DARK)");
+        M5.Lcd.print("MODE: COARSE");
+    }
+
+    // Draw sensor status
+    M5.Lcd.setCursor(10, 210);
+    if (fallbackMode) {
+        M5.Lcd.setTextColor(RED, BLACK);
+        M5.Lcd.print("[FALLBACK: GYRO]");
+    } else {
+        M5.Lcd.setTextColor(GREEN, BLACK);
+        M5.Lcd.print("[SENS: TOF]");
     }
 }
 
@@ -104,11 +117,10 @@ void drawWin() {
     }
 
     // central box 
-    M5.Lcd.fillRect(50, 70, 220, 100, BLACK); // Clear area
-    M5.Lcd.drawRect(50, 70, 220, 100, GREEN); // Outer Border
-    M5.Lcd.drawRect(54, 74, 212, 92, GREEN);  // Inner Border
+    M5.Lcd.fillRect(50, 70, 220, 100, BLACK); 
+    M5.Lcd.drawRect(50, 70, 220, 100, GREEN); 
+    M5.Lcd.drawRect(54, 74, 212, 92, GREEN);  
 
-    // 3. Blinking Text
     static long lastBlink = 0;
     static bool textVisible = true;
     if (millis() - lastBlink > 500) {
@@ -163,7 +175,7 @@ void updateLeds(int match) {
     }
 
     if (match >= 95) {
-        float breath = (exp(sin(millis()/200.0*PI)) - 0.36787944)*108.0;
+        float breath = (exp(sin(millis()/200.0*PI)) - 0.36787944)*108.0; // Dont mind some magic
         float brightness = map(breath, 0, 255, 50, 255) / 255.0;
         r = (uint8_t)(r * brightness);
         g = (uint8_t)(g * brightness);
@@ -194,10 +206,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
             isFlashing = true;
             flashStartTime = millis();
         }
-        
+
         currentStage = newStage;
     }
-    
+
     if (String(topic) == TOPIC_GLOBAL_CONFIG) {
         StaticJsonDocument<100> doc; deserializeJson(doc, msg);
         // Clear the screen
@@ -209,7 +221,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
         topicInput = currentLobby + "/input";
         topicStatus = currentLobby + "/status";
         client.subscribe(topicStatus.c_str());
-        
+
         M5.Lcd.setCursor(0,0);
         M5.Lcd.printf("JOINED: %s", currentLobby.c_str());
     }
@@ -217,17 +229,34 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
 void setup() {
     M5.begin();
+    M5.Power.begin();
     M5.Lcd.setTextSize(2);
-    pinMode(LIGHT_SENSOR_PIN, INPUT);
+    M5.IMU.Init(); // Init IMU for fallback
     
+    pinMode(LIGHT_SENSOR_PIN, INPUT);
+
     strip.begin(); strip.show();
     
     Wire.begin(21, 22); 
     delay(50);
     
+    // Check for fallback
+    M5.Lcd.setCursor(10, 100);
+    M5.Lcd.println("Check Sensors...");
+    
     if (!lox.begin()) { 
-        M5.Lcd.print("TOF ERR"); 
+        // Fallback, TOF failed
+        fallbackMode = true;
+        M5.Lcd.setTextColor(RED, BLACK);
+        M5.Lcd.println("FAIL!");
+        M5.Lcd.println("Fallback: GYRO + BTN C");
+    } else {
+        // Normal Mode
+        fallbackMode = false;
+        M5.Lcd.setTextColor(GREEN, BLACK);
+        M5.Lcd.println("OK!");
     }
+    delay(1000); // Display sensor status
     
     WiFi.begin(AP_SSID, AP_PASS);
     while (WiFi.status() != WL_CONNECTED) delay(500);
@@ -238,53 +267,76 @@ void setup() {
 }
 
 void loop() {
-    // MQTT Connection & Processing
+    M5.update();
     if (!client.connected()) {
         if (client.connect("M5_WaveClient")) {
             client.subscribe(topicStatus.c_str());
             client.subscribe(TOPIC_GLOBAL_CONFIG);
         }
     }
-    client.loop();
+    client.loop(); 
 
-    // Sensors
-    VL53L0X_RangingMeasurementData_t measure;
-    lox.rangingTest(&measure, false);
+    // Input handling
+    float userFreq = 1.0;
     
-    // Smooth TOF
-    int rawDistance = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : kFilter.last_estimate;
-    int distance = (int)kFilter.update((float)rawDistance);
-    
-    // Light Sensor
-    int lightLevel = analogRead(LIGHT_SENSOR_PIN);
-    bool isDark = (lightLevel < LIGHT_THRESHOLD); 
+    if (fallbackMode) {
+        // Fallback sensors
+        
+        // Read Pitch from IMU
+        float pitch = 0, roll = 0, yaw = 0;
+        M5.IMU.getAhrsData(&pitch, &roll, &yaw);
+        
+        // Map Pitch to a distance
+        float virtualDist = (pitch + 45.0) * 5.0; 
+        if(virtualDist < 0) virtualDist = 0;
+        
+        // Read Button C for Mode Toggle
+        if (M5.BtnC.wasReleased()) {
+            isPrecisionMode = !isPrecisionMode;
+            drawUI(); // Update UI text
+        }
+        
+        // Calculate Frequency
+        float sensitivity = isPrecisionMode ? 0.005 : 0.015;
+        userFreq = 1.0 + (virtualDist * sensitivity);
+        
+    } else {
+        // Primary sensors
+        
+        // Read TOF
+        VL53L0X_RangingMeasurementData_t measure;
+        lox.rangingTest(&measure, false);
+        int rawDistance = (measure.RangeStatus != 4) ? measure.RangeMilliMeter : kFilter.last_estimate;
+        int distance = (int)kFilter.update((float)rawDistance);
+        
+        // Read Light Sensor
+        int lightLevel = analogRead(LIGHT_SENSOR_PIN);
+        bool isDark = (lightLevel < LIGHT_THRESHOLD); 
 
-    if (isDark != isPrecisionMode) {
-        isPrecisionMode = isDark;
-        drawUI();
+        if (isDark != isPrecisionMode) {
+            isPrecisionMode = isDark;
+            drawUI();
+        }
+
+        // Calculate Frequency
+        float sensitivity = isPrecisionMode ? 0.005 : 0.015;
+        userFreq = 1.0 + (distance * sensitivity);
     }
 
-    float sensitivity = isPrecisionMode ? 0.005 : 0.015;
-    float userFreq = 1.0 + (distance * sensitivity);
-
-    // Logic
+    // Visualization
     static long lastUpdate = 0;
     
     if (currentStage >= 3){
-        // WIN MODE
         drawWin();
-        
-        // Send heartbeat
         if (millis() - lastUpdate > 1000) {
-            StaticJsonDocument<200> doc;
-            doc[KEY_USER_FREQ] = userFreq; 
+            // Keep connection alive
+            StaticJsonDocument<200> doc; doc[KEY_USER_FREQ] = userFreq; 
             char buf[200]; serializeJson(doc, buf);
             client.publish(topicInput.c_str(), buf);
             lastUpdate = millis();
         }
     }
     else {
-        // GAME MODE
         if (millis() - lastUpdate > 80) {
             drawWaves(userFreq, targetFreq);
             updateLeds(matchPercent);
@@ -294,11 +346,17 @@ void loop() {
             char buf[200]; serializeJson(doc, buf);
             client.publish(topicInput.c_str(), buf);
             
-            // Draw Status
             M5.Lcd.setCursor(0,0);
             M5.Lcd.setTextColor(WHITE, BLACK);
-            M5.Lcd.printf("Lobby: %s   \n", currentLobby.c_str())
+            M5.Lcd.printf("Lobby: %s   \n", currentLobby.c_str());
             M5.Lcd.printf("Match: %d%%  \n", matchPercent);
+            
+            // Show Debug Info
+            if(fallbackMode) {
+               M5.Lcd.setTextColor(RED, BLACK);
+               M5.Lcd.setCursor(200, 0);
+               M5.Lcd.print("FALLBACK"); 
+            }
             
             lastUpdate = millis();
         }
